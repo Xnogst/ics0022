@@ -1,5 +1,3 @@
-"""Shared test fixtures (stdlib unittest only, so no extra dependencies)."""
-
 import os
 import shutil
 import tempfile
@@ -19,7 +17,6 @@ def _symlinks_work() -> bool:
         shutil.rmtree(d, True)
 
 
-# Windows has no Unix permission bits and needs a privilege for symlinks.
 posix_only = unittest.skipUnless(os.name == "posix", "needs POSIX file permissions")
 needs_symlinks = unittest.skipUnless(_symlinks_work(), "symlinks not available on this system")
 
@@ -28,7 +25,6 @@ OTHER_PW = "Another-Strong-Passw0rd!"
 
 
 class BaseCase(unittest.TestCase):
-    """Fast KDF parameters, a private temp data directory, clean audit state."""
 
     def setUp(self):
         self._old_umask = os.umask(0o077)
