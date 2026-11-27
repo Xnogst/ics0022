@@ -1,12 +1,46 @@
-FAST_KDF = {"time_cost": 2, "memory_cost": 19456, "parallelism": 1}  # the enforced minimum
-MASTER = "Correct-Horse-9!"
+"""Shared test fixtures (stdlib unittest only, so no extra dependencies)."""
+
+import os
+import shutil
+import tempfile
+import unittest
+from unittest import mock
+
+from passmgr import audit, keystore
+
+GOOD_PW = "Correct-Horse-9-Battery"
+OTHER_PW = "Another-Strong-Passw0rd!"
 
 
-def read_bytes(path):
-    with open(path, "rb") as f:
-        return f.read()
+class BaseCase(unittest.TestCase):
+    """Fast KDF parameters, a private temp data directory, clean audit state."""
+
+    def setUp(self):
+        self._old_umask = os.umask(0o077)
+        patcher = mock.patch.dict(keystore.DEFAULT_KDF, keystore.MIN_KDF)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.root = tempfile.mkdtemp(prefix="passmgr-test-")
+        os.chmod(self.root, 0o700)
+        self.base = os.path.join(self.root, "data")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.addCleanup(audit.shutdown)
+        self.addCleanup(os.umask, self._old_umask)
+
+    def log_lines(self):
+        import json
+        path = os.path.join(self.base, audit.LOG_NAME)
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh.read().splitlines()]
+
+    def log_text(self):
+        path = os.path.join(self.base, audit.LOG_NAME)
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
 
 
 def read_text(path):
-    with open(path, encoding="utf-8") as f:
-        return f.read()
+    with open(path, "r", encoding="utf-8") as fh:
+        return fh.read()

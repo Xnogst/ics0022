@@ -1,109 +1,263 @@
+import atexit
 import json
 import os
 import time
+import weakref
 
-from . import crypto, keystore, safeio
+from . import access, audit, crypto, keystore, safeio, secmem, validation
+from .access import Action
 from .crypto import AuthFailure
+from .errors import UserError, ValidationError  # noqa: F401  (UserError re-exported)
 
 MAGIC = b"PMVR"
-VERSION = 1
+VERSION = 2
 HEADER = MAGIC + bytes([VERSION]) + b"\x00\x00\x00"
 HEADER_LEN = len(HEADER) + crypto.IV_LEN
 KEYSTORE_NAME = "keystore.json"
 VAULT_NAME = "vault.enc"
+USERS_DIR = "users"
 
-MAX_SERVICE_LEN = 128
-MAX_FIELD_LEN = 1024
-
-
-class UserError(Exception):
-
-def new_payload() -> dict:
-    return {"version": 1, "entries": {}}
+_RECORD_FIELDS = frozenset({"owner", "username", "password", "notes", "created", "updated"})
 
 
-def encrypt_vault(mk, payload: dict) -> bytes:
-    plaintext = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-    iv, ct = crypto.encrypt(mk, plaintext, HEADER)
+def _vault_aad(user: str) -> bytes:
+    """Authenticated header + owner: a vault file only decrypts for its owner."""
+    u = user.encode("utf-8")
+    return HEADER + bytes([len(u)]) + u
+
+
+# ------------------------------------------------------------------- records
+
+class Record:
+    """One credential entry. The password lives in a wipeable bytearray."""
+
+    __slots__ = ("service", "owner", "username", "notes", "password", "created", "updated")
+
+    def __init__(self, service, owner, username, notes, password, created, updated):
+        self.service = service
+        self.owner = owner
+        self.username = username
+        self.notes = notes
+        self.password = password          # bytearray
+        self.created = created
+        self.updated = updated
+
+    def wipe(self) -> None:
+        crypto.zeroize(self.password)
+
+    def to_json(self) -> dict:
+        return {
+            "owner": self.owner,
+            "username": self.username,
+            "password": self.password.decode("utf-8"),
+            "notes": self.notes,
+            "created": self.created,
+            "updated": self.updated,
+        }
+
+    @classmethod
+    def from_json(cls, service: str, data, expected_owner: str) -> "Record":
+        """Strictly validate one stored entry; raises ValueError on anything odd."""
+        if not isinstance(data, dict) or set(data) != _RECORD_FIELDS:
+            raise ValueError("record schema")
+        try:
+            if validation.validate_service(service) != service:
+                raise ValueError("service name")
+        except ValidationError:
+            raise ValueError("service name") from None
+        if data["owner"] != expected_owner:
+            raise ValueError("record owner")
+        for key in ("created", "updated"):
+            if type(data[key]) is not int or data[key] < 0:
+                raise ValueError("timestamp")
+        if not isinstance(data["password"], str):
+            raise ValueError("password type")
+        try:
+            username = validation.validate_account(data["username"])
+            notes = validation.validate_notes(data["notes"])
+            password = secmem.as_secret(data["password"])
+        except (ValidationError, UnicodeEncodeError):
+            raise ValueError("field") from None
+        data["password"] = None           # drop the str reference we can drop
+        try:
+            validation.validate_secret(password, "password",
+                                       max_chars=validation.MAX_ENTRY_PASSWORD_LEN,
+                                       field="password")
+        except ValidationError:
+            secmem.zeroize(password)
+            raise ValueError("password") from None
+        return cls(service, expected_owner, username, notes, password,
+                   data["created"], data["updated"])
+
+
+# --------------------------------------------------------------- (de)serialising
+
+def encrypt_vault(mk, user: str, records: dict) -> bytes:
+    entries = {service: rec.to_json() for service, rec in sorted(records.items())}
+    raw = json.dumps({"version": VERSION, "owner": user, "entries": entries},
+                     separators=(",", ":")).encode("utf-8")
+    for entry in entries.values():
+        entry["password"] = None
+    try:
+        iv, ct = crypto.encrypt(mk, raw, _vault_aad(user))
+    finally:
+        secmem.zeroize(raw)
     return HEADER + iv + ct
 
 
-def decrypt_vault(mk, blob: bytes) -> dict:
+def decrypt_vault(mk, user: str, blob: bytes) -> dict:
+    """Decrypt and strictly validate a vault; returns {service: Record}."""
     if len(blob) < HEADER_LEN + crypto.TAG_LEN or blob[: len(HEADER)] != HEADER:
         raise AuthFailure(crypto.GENERIC_AUTH_ERROR)
     iv = blob[len(HEADER): HEADER_LEN]
-    plaintext = crypto.decrypt(mk, iv, blob[HEADER_LEN:], HEADER)
+    plaintext = crypto.decrypt(mk, iv, blob[HEADER_LEN:], _vault_aad(user))
     try:
-        payload = json.loads(plaintext.decode("utf-8"))
-        if not isinstance(payload.get("entries"), dict):
-            raise ValueError
-    except (UnicodeDecodeError, ValueError, AttributeError):
+        payload = json.loads(plaintext)
+    except (UnicodeDecodeError, ValueError):
         raise AuthFailure(crypto.GENERIC_AUTH_ERROR) from None
-    return payload
+    finally:
+        secmem.zeroize(plaintext)
 
-
-def _check_text(value: str, what: str, max_len: int, required: bool) -> str:
-    if not isinstance(value, str):
-        raise UserError(f"Invalid {what}.")
-    if required and not value:
-        raise UserError(f"{what.capitalize()} must not be empty.")
-    if len(value) > max_len:
-        raise UserError(f"{what.capitalize()} is too long (max {max_len}).")
-    if any(ord(c) < 32 or ord(c) == 127 for c in value):
-        raise UserError(f"{what.capitalize()} must not contain control characters.")
-    return value
-
-
-def check_service(service: str) -> str:
-    return _check_text(service.strip(), "service name", MAX_SERVICE_LEN, True)
-
-
-def add_entry(payload: dict, service: str, username: str, password: str,
-              notes: str = "", overwrite: bool = False) -> None:
-    service = check_service(service)
-    username = _check_text(username, "username", 256, False)
-    password = _check_text(password, "password", MAX_FIELD_LEN, True)
-    notes = _check_text(notes, "notes", MAX_FIELD_LEN, False)
-    entries = payload["entries"]
-    if service in entries and not overwrite:
-        raise UserError(f"An entry for '{service}' already exists (use --force to replace it).")
-    now = int(time.time())
-    created = entries.get(service, {}).get("created", now)
-    entries[service] = {"username": username, "password": password, "notes": notes,
-                        "created": created, "updated": now}
-
-
-def get_entry(payload: dict, service: str) -> dict:
+    records = {}
     try:
-        return payload["entries"][check_service(service)]
-    except KeyError:
-        raise UserError(f"No entry named '{service.strip()}'.") from None
+        if (not isinstance(payload, dict) or payload.get("version") != VERSION
+                or payload.get("owner") != user
+                or not isinstance(payload.get("entries"), dict)
+                or len(payload["entries"]) > validation.MAX_ENTRIES):
+            raise ValueError("payload schema")
+        for service, data in payload["entries"].items():
+            records[service] = Record.from_json(service, data, user)
+    except (ValueError, TypeError, KeyError, AttributeError):
+        for rec in records.values():
+            rec.wipe()
+        raise AuthFailure(crypto.GENERIC_AUTH_ERROR) from None
+    finally:
+        entries = payload.get("entries") if isinstance(payload, dict) else None
+        if isinstance(entries, dict):
+            for data in entries.values():
+                if isinstance(data, dict) and "password" in data:
+                    data["password"] = None
+    return records
 
 
-def delete_entry(payload: dict, service: str) -> None:
-    get_entry(payload, service)
-    del payload["entries"][check_service(service)]
+# -------------------------------------------------------------------- session
+
+_open_sessions = weakref.WeakSet()
 
 
-def list_entries(payload: dict):
-    return sorted((name, e.get("username", "")) for name, e in payload["entries"].items())
-
+@atexit.register
+def _close_open_sessions() -> None:
+    for session in list(_open_sessions):
+        session.close()
 
 
 class Session:
+    """An unlocked vault for exactly one authenticated user.
 
-    def __init__(self, directory: str, mk: bytearray, payload: dict):
+    All record operations are methods of the session and every one of them
+    calls ``access.authorize`` before reading or changing a record.
+    """
+
+    def __init__(self, directory: str, user: str, mk: bytearray, records: dict):
         self.directory = directory
-        self.mk = mk
-        self.payload = payload
+        self.user = user
+        self._mk = mk
+        self._records = records
+        self._closed = False
+        for rec in records.values():
+            secmem.lock(rec.password)
+        _open_sessions.add(self)
+
+    @property
+    def closed(self) -> bool:
+        return self._closed
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise UserError("The vault session is closed.")
+
+    def list_entries(self):
+        self._require_open()
+        rows = []
+        for service, rec in self._records.items():
+            access.authorize(self.user, rec.owner, Action.LIST,
+                             record_ref=audit.record_ref(self.user, service))
+            rows.append((service, rec.username))
+        audit.event("entry_list", "success", user=self.user, count=len(rows))
+        return sorted(rows)
+
+    def get_entry(self, service: str) -> Record:
+        self._require_open()
+        service = validation.validate_service(service)
+        ref = audit.record_ref(self.user, service)
+        rec = self._records.get(service)
+        if rec is None:
+            audit.event("entry_get", "failure", user=self.user, reason="not_found",
+                        record_ref=ref)
+            raise UserError(f"No entry named '{service}'.")
+        access.authorize(self.user, rec.owner, Action.READ, record_ref=ref)
+        audit.event("entry_get", "success", user=self.user, record_ref=ref)
+        return rec
+
+    def add_entry(self, service, username, password, notes="", overwrite=False) -> None:
+        self._require_open()
+        service = validation.validate_service(service)
+        username = validation.validate_account(username)
+        notes = validation.validate_notes(notes)
+        validation.validate_secret(password, "password",
+                                   max_chars=validation.MAX_ENTRY_PASSWORD_LEN,
+                                   field="password")
+        ref = audit.record_ref(self.user, service)
+        existing = self._records.get(service)
+        if existing is not None:
+            access.authorize(self.user, existing.owner, Action.UPDATE, record_ref=ref)
+            if not overwrite:
+                audit.event("entry_add", "failure", user=self.user, reason="exists",
+                            record_ref=ref)
+                raise UserError(
+                    f"An entry for '{service}' already exists (use --force to replace it).")
+        else:
+            access.authorize(self.user, self.user, Action.CREATE, record_ref=ref)
+            if len(self._records) >= validation.MAX_ENTRIES:
+                raise UserError("The vault is full.")
+        now = int(time.time())
+        rec = Record(service, self.user, username, notes, secmem.as_secret(password),
+                     existing.created if existing else now, now)
+        secmem.lock(rec.password)
+        if existing is not None:
+            existing.wipe()
+        self._records[service] = rec
+        audit.event("entry_update" if existing else "entry_add", "success",
+                    user=self.user, record_ref=ref)
+
+    def delete_entry(self, service: str) -> None:
+        self._require_open()
+        service = validation.validate_service(service)
+        ref = audit.record_ref(self.user, service)
+        rec = self._records.get(service)
+        if rec is None:
+            audit.event("entry_delete", "failure", user=self.user, reason="not_found",
+                        record_ref=ref)
+            raise UserError(f"No entry named '{service}'.")
+        access.authorize(self.user, rec.owner, Action.DELETE, record_ref=ref)
+        rec.wipe()
+        del self._records[service]
+        audit.event("entry_delete", "success", user=self.user, record_ref=ref)
 
     def save(self) -> None:
-        blob = encrypt_vault(self.mk, self.payload)
+        self._require_open()
+        blob = encrypt_vault(self._mk, self.user, self._records)
         safeio.atomic_write_private(os.path.join(self.directory, VAULT_NAME), blob)
+        audit.event("vault_save", "success", user=self.user, count=len(self._records))
 
     def close(self) -> None:
-        crypto.zeroize(self.mk)
-        self.payload = None
+        if self._closed:
+            return
+        self._closed = True
+        for rec in self._records.values():
+            rec.wipe()
+        self._records.clear()
+        crypto.zeroize(self._mk)
 
     def __enter__(self):
         return self
@@ -112,51 +266,91 @@ class Session:
         self.close()
 
 
-def _paths(directory: str):
-    return os.path.join(directory, KEYSTORE_NAME), os.path.join(directory, VAULT_NAME)
+# ------------------------------------------------------------------ store API
+
+def user_dir(directory: str, user: str) -> str:
+    return os.path.join(directory, USERS_DIR, user)
 
 
-def is_initialized(directory: str) -> bool:
-    return os.path.lexists(_paths(directory)[0])
+def _paths(udir: str):
+    return os.path.join(udir, KEYSTORE_NAME), os.path.join(udir, VAULT_NAME)
 
 
-def init_store(directory: str, password: str, kdf: dict = None) -> None:
+def is_initialized(directory: str, user: str) -> bool:
+    return os.path.lexists(_paths(user_dir(directory, validation.validate_user(user)))[0])
+
+
+def init_store(directory: str, user: str, password, kdf: dict = None) -> None:
+    user = validation.validate_user(user)
     keystore.check_password_policy(password)
-    safeio.ensure_private_dir(directory)
-    ks_path, vault_path = _paths(directory)
+    udir = safeio.ensure_private_tree(directory, USERS_DIR, user)
+    ks_path, vault_path = _paths(udir)
     if os.path.lexists(ks_path):
-        raise UserError("A vault already exists here. Refusing to overwrite it.")
-    ks, mk = keystore.create(password, kdf)
+        audit.event("vault_init", "failure", user=user, reason="exists")
+        raise UserError("This user already has a vault. Refusing to overwrite it.")
+    ks, mk = keystore.create(password, user, kdf)
     try:
-        safeio.atomic_write_private(vault_path, encrypt_vault(mk, new_payload()))
+        safeio.atomic_write_private(vault_path, encrypt_vault(mk, user, {}))
         safeio.atomic_write_private(ks_path, keystore.dumps(ks))
     finally:
         crypto.zeroize(mk)
+    audit.event("vault_init", "success", user=user)
 
 
-def open_store(directory: str, password: str) -> Session:
-    if not is_initialized(directory):
-        raise UserError("No vault found. Run 'init' first.")
-    safeio.ensure_private_dir(directory)
-    ks_path, vault_path = _paths(directory)
+def _unlock_failed(user: str) -> AuthFailure:
+    audit.event("unlock", "failure", user=user, reason="auth_failed")
+    return AuthFailure(crypto.GENERIC_AUTH_ERROR)
+
+
+def open_store(directory: str, user: str, password) -> Session:
+    """Authenticate ``user`` and return their unlocked Session.
+
+    Unknown user, wrong password and corrupted files all produce the same
+    AuthFailure, and unknown users still pay the KDF cost, so neither the
+    message nor the timing reveals which accounts exist.
+    """
+    user = validation.validate_user(user)
+    udir = user_dir(directory, user)
+    ks_path, vault_path = _paths(udir)
+    if not os.path.lexists(ks_path):
+        keystore.burn_time(password)
+        raise _unlock_failed(user)
+    safeio.ensure_private_tree(directory, USERS_DIR, user)
     try:
         ks = keystore.loads(safeio.read_private_file(ks_path))
         blob = safeio.read_private_file(vault_path)
-    except FileNotFoundError:
-        raise AuthFailure(crypto.GENERIC_AUTH_ERROR) from None
-    mk = keystore.unlock(ks, password)
+        mk = keystore.unlock(ks, password, user)
+    except (AuthFailure, FileNotFoundError):
+        raise _unlock_failed(user) from None
     try:
-        payload = decrypt_vault(mk, blob)
-    except BaseException:
+        records = decrypt_vault(mk, user, blob)
+    except BaseException as exc:
         crypto.zeroize(mk)
+        if isinstance(exc, AuthFailure):
+            raise _unlock_failed(user) from None
         raise
-    return Session(directory, mk, payload)
+    session = Session(udir, user, mk, records)
+    audit.event("unlock", "success", user=user, locked=secmem.lock_available())
+    return session
 
 
-def change_password(directory: str, old_password: str, new_password: str) -> None:
+def change_password(directory: str, user: str, old_password, new_password) -> None:
+    user = validation.validate_user(user)
     keystore.check_password_policy(new_password)
-    safeio.ensure_private_dir(directory)
-    ks_path, _ = _paths(directory)
-    ks = keystore.loads(safeio.read_private_file(ks_path))
-    new_ks = keystore.rewrap(ks, old_password, new_password)
+    if secmem.constant_time_equal(old_password, new_password):
+        raise ValidationError("The new master password must differ from the current one.",
+                              "master_password")
+    udir = user_dir(directory, user)
+    ks_path, _ = _paths(udir)
+    if not os.path.lexists(ks_path):
+        keystore.burn_time(old_password)
+        raise _unlock_failed(user)
+    safeio.ensure_private_tree(directory, USERS_DIR, user)
+    try:
+        ks = keystore.loads(safeio.read_private_file(ks_path))
+        new_ks = keystore.rewrap(ks, old_password, new_password, user)
+    except (AuthFailure, FileNotFoundError):
+        audit.event("password_change", "failure", user=user, reason="auth_failed")
+        raise AuthFailure(crypto.GENERIC_AUTH_ERROR) from None
     safeio.atomic_write_private(ks_path, keystore.dumps(new_ks))
+    audit.event("password_change", "success", user=user)

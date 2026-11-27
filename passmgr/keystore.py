@@ -2,10 +2,14 @@ import base64
 import binascii
 import json
 
-from . import crypto
+from . import crypto, validation
 from .crypto import AuthFailure
+from .errors import ValidationError
 
-FORMAT_VERSION = 1
+# Version 2 binds the keystore to its owner: the user name is stored in the
+# file and authenticated as part of the AES-GCM associated data, so a keystore
+# copied under another user's name no longer unlocks.
+FORMAT_VERSION = 2
 DEFAULT_KDF = {"time_cost": 3, "memory_cost": 65536, "parallelism": 4}
 MIN_KDF = {"time_cost": 2, "memory_cost": 19456, "parallelism": 1}
 MAX_KDF = {"time_cost": 10, "memory_cost": 1048576, "parallelism": 16}
@@ -13,22 +17,23 @@ MAX_KDF = {"time_cost": 10, "memory_cost": 1048576, "parallelism": 16}
 MIN_PASSWORD_LEN = 12
 
 
-class PasswordPolicyError(Exception):
+class PasswordPolicyError(ValidationError):
     pass
 
 
-def check_password_policy(password: str) -> None:
-    if len(password) < MIN_PASSWORD_LEN:
-        raise PasswordPolicyError(f"Master password must be at least {MIN_PASSWORD_LEN} characters.")
-    classes = [
-        any(c.islower() for c in password),
-        any(c.isupper() for c in password),
-        any(c.isdigit() for c in password),
-        any(not c.isalnum() for c in password),
-    ]
-    if sum(classes) < 3:
+def check_password_policy(password) -> None:
+    """Enforce the master-password policy. ``password`` may be str or bytes-like."""
+    length = validation.validate_secret(
+        password, "master password",
+        max_chars=validation.MAX_MASTER_PASSWORD_LEN, field="master_password")
+    if length < MIN_PASSWORD_LEN:
         raise PasswordPolicyError(
-        )
+            f"Master password must be at least {MIN_PASSWORD_LEN} characters.",
+            "master_password")
+    if validation.password_classes(password) < 3:
+        raise PasswordPolicyError(
+            "Master password must include at least 3 character types "
+            "(lowercase, uppercase, digits, symbols).", "master_password")
 
 
 def validate_kdf(params) -> dict:
@@ -40,9 +45,10 @@ def validate_kdf(params) -> dict:
     return {k: params[k] for k in DEFAULT_KDF}
 
 
-def _aad(version: int, salt: bytes, kdf: dict) -> bytes:
+def _aad(version: int, user: str, salt: bytes, kdf: dict) -> bytes:
+    u = user.encode("utf-8")
     kdf_json = json.dumps(kdf, sort_keys=True, separators=(",", ":")).encode()
-    return b"PMKS" + bytes([version]) + salt + kdf_json
+    return b"PMKS" + bytes([version, len(u)]) + u + salt + kdf_json
 
 
 def _b64(data: bytes) -> str:
@@ -58,15 +64,16 @@ def _unb64(value, length: int) -> bytes:
     return raw
 
 
-def _wrap(password: str, mk: bytes, kdf: dict) -> dict:
+def _wrap(password, mk: bytearray, kdf: dict, user: str) -> dict:
     salt = crypto.random_bytes(crypto.SALT_LEN)
     kek = crypto.derive_kek(password, salt, **kdf)
     try:
-        iv, wrapped = crypto.encrypt(kek, bytes(mk), _aad(FORMAT_VERSION, salt, kdf))
+        iv, wrapped = crypto.encrypt(kek, mk, _aad(FORMAT_VERSION, user, salt, kdf))
     finally:
         crypto.zeroize(kek)
     return {
         "version": FORMAT_VERSION,
+        "user": user,
         "salt": _b64(salt),
         "kdf_params": dict(kdf),
         "kek_iv": _b64(iv),
@@ -74,16 +81,21 @@ def _wrap(password: str, mk: bytes, kdf: dict) -> dict:
     }
 
 
-def create(password: str, kdf: dict = None):
+def create(password, user: str, kdf: dict = None):
+    """New keystore for ``user``. Returns (keystore dict, master key bytearray)."""
     kdf = validate_kdf(kdf or DEFAULT_KDF)
-    mk = bytearray(crypto.random_bytes(crypto.KEY_LEN))
-    return _wrap(password, mk, kdf), mk
-
-
-def unlock(keystore: dict, password: str) -> bytearray:
+    mk = crypto.random_secret(crypto.KEY_LEN)
     try:
-        if keystore["version"] != FORMAT_VERSION:
-            raise ValueError("version")
+        return _wrap(password, mk, kdf, user), mk
+    except BaseException:
+        crypto.zeroize(mk)
+        raise
+
+
+def unlock(keystore: dict, password, user: str) -> bytearray:
+    try:
+        if keystore["version"] != FORMAT_VERSION or keystore["user"] != user:
+            raise ValueError("version/user")
         salt = _unb64(keystore["salt"], crypto.SALT_LEN)
         iv = _unb64(keystore["kek_iv"], crypto.IV_LEN)
         wrapped = _unb64(keystore["wrapped_mk"], crypto.KEY_LEN + crypto.TAG_LEN)
@@ -93,19 +105,27 @@ def unlock(keystore: dict, password: str) -> bytearray:
 
     kek = crypto.derive_kek(password, salt, **kdf)
     try:
-        mk = crypto.decrypt(kek, iv, wrapped, _aad(FORMAT_VERSION, salt, kdf))
+        mk = crypto.decrypt(kek, iv, wrapped, _aad(FORMAT_VERSION, user, salt, kdf))
     finally:
         crypto.zeroize(kek)
-    return bytearray(mk)
+    crypto.secmem.lock(mk)
+    return mk
 
 
-def rewrap(keystore: dict, old_password: str, new_password: str) -> dict:
-    mk = unlock(keystore, old_password)
+def rewrap(keystore: dict, old_password, new_password, user: str) -> dict:
+    mk = unlock(keystore, old_password, user)
     try:
         kdf = validate_kdf(keystore["kdf_params"])
-        return _wrap(new_password, mk, kdf)
+        return _wrap(new_password, mk, kdf, user)
     finally:
         crypto.zeroize(mk)
+
+
+def burn_time(password) -> None:
+    """Spend the same KDF time as a real unlock. Used for unknown users so that
+    response time does not reveal whether an account exists."""
+    kek = crypto.derive_kek(password, crypto.random_bytes(crypto.SALT_LEN), **DEFAULT_KDF)
+    crypto.zeroize(kek)
 
 
 def dumps(keystore: dict) -> bytes:
