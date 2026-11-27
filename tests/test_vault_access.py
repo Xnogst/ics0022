@@ -1,5 +1,3 @@
-"""Vault behaviour and per-user access control."""
-
 import json
 import os
 import shutil
@@ -144,7 +142,7 @@ class EntryTests(BaseCase):
                 s.add_entry("b", "", "pw-bbbbbbbb")
                 with self.assertRaises(UserError):
                     s.add_entry("c", "", "pw-cccccccc")
-                s.add_entry("a", "", "pw-new-aaaa", overwrite=True)   # updating is still fine
+                s.add_entry("a", "", "pw-new-aaaa", overwrite=True)
 
     def test_unicode_service_names_round_trip(self):
         with self.open() as s:
@@ -241,7 +239,7 @@ class ChangePasswordTests(BaseCase):
             vault.change_password(self.base, "alice", GOOD_PW, "weak")
         with self.assertRaises(ValidationError):
             vault.change_password(self.base, "alice", GOOD_PW, GOOD_PW)
-        vault.open_store(self.base, "alice", GOOD_PW).close()      # still the old password
+        vault.open_store(self.base, "alice", GOOD_PW).close()
 
 
 class CrossUserIsolationTests(BaseCase):
@@ -262,7 +260,7 @@ class CrossUserIsolationTests(BaseCase):
                 s.get_entry("github")
             with self.assertRaises(UserError):
                 s.delete_entry("github")
-            s.add_entry("github", "bob-login", "bob-secret-pw")     # his own, independent
+            s.add_entry("github", "bob-login", "bob-secret-pw")
             s.save()
         with vault.open_store(self.base, "alice", GOOD_PW) as s:
             self.assertEqual(s.get_entry("github").username, "alice-login")
@@ -295,7 +293,6 @@ class CrossUserIsolationTests(BaseCase):
         vault.decrypt_vault(mk, "alice", blob)
         with self.assertRaises(AuthFailure):
             vault.decrypt_vault(mk, "bob", blob)
-        # the cryptographic binding itself (independent of the owner field check):
         iv, ct = blob[len(vault.HEADER):vault.HEADER_LEN], blob[vault.HEADER_LEN:]
         crypto.decrypt(mk, iv, ct, vault._vault_aad("alice"))
         with self.assertRaises(AuthFailure):
@@ -313,7 +310,7 @@ class AccessControlTests(BaseCase):
         self.addCleanup(self.session.close)
         self.session.add_entry("mine", "u", "my-password-1")
         self.session.add_entry("shared-name", "u", "other-password-2")
-        self.session._records["shared-name"].owner = "bob"     # simulate a foreign record
+        self.session._records["shared-name"].owner = "bob"
 
     def denied_events(self):
         return [e for e in self.log_lines() if e["event"] == "access_denied"]
@@ -333,7 +330,7 @@ class AccessControlTests(BaseCase):
                 with self.assertRaises(AccessDenied) as cm:
                     call()
                 self.assertEqual(str(cm.exception), "Access denied.")
-        self.assertEqual(bytes(s._records["shared-name"].password), before)   # untouched
+        self.assertEqual(bytes(s._records["shared-name"].password), before)
         self.assertIn("shared-name", s._records)
         logged = {e["action"] for e in self.denied_events()}
         self.assertEqual(logged, {"read", "update", "delete", "list"})
@@ -365,7 +362,7 @@ class AccessControlTests(BaseCase):
     def test_foreign_owner_inside_vault_file_is_treated_as_corruption(self):
         mk = crypto.random_secret(32)
         rec = vault.Record("x", "bob", "u", "", bytearray(b"pw-pw-pw-1"), 1, 1)
-        blob = vault.encrypt_vault(mk, "alice", {"x": rec})   # authentic, but wrong owner
+        blob = vault.encrypt_vault(mk, "alice", {"x": rec})
         with self.assertRaises(AuthFailure):
             vault.decrypt_vault(mk, "alice", blob)
 
