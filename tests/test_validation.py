@@ -71,8 +71,8 @@ class UserNameTests(unittest.TestCase):
 
     def test_rejections(self):
         bad = ["", "ab", "a" * 33, "1abc", "-abc", "_abc", "al ice", "alice\n", "../etc",
-               "a/b", "a\\b", "a.b", "alice\x00", "\u212aaren",   # Kelvin sign
-               "\u0430lice",                                       # Cyrillic a
+               "a/b", "a\\b", "a.b", "alice\x00", "\u212aaren",
+               "\u0430lice",
                "con", "nul", "com1", "lpt9", None, 7, b"alice"]
         for value in bad:
             with self.subTest(value=repr(value)):
@@ -89,7 +89,7 @@ class SecretTests(unittest.TestCase):
     def test_accepts_str_and_bytearray(self):
         self.assertEqual(self.check("hunter2"), 7)
         self.assertEqual(self.check(bytearray(b"hunter2")), 7)
-        self.assertEqual(self.check("pässwörd"), 8)           # chars, not bytes
+        self.assertEqual(self.check("pässwörd"), 8)
         self.assertEqual(self.check(bytearray("pässwörd".encode())), 8)
 
     def test_does_not_modify_input(self):
@@ -116,7 +116,7 @@ class SecretTests(unittest.TestCase):
 
 class MasterPasswordPolicyTests(unittest.TestCase):
     def test_policy(self):
-        keystore.check_password_policy("Correct-Horse-9")            # ok
+        keystore.check_password_policy("Correct-Horse-9")
         keystore.check_password_policy(bytearray(b"lower UPPER 12345"))
         for bad in ("Short1!a", "alllowercaseonly", "ALLUPPERCASE123"[:12],
                     "lowercase-only-but-long", "a" * 257 + "A1!", "Control\nChars-12345A"):
