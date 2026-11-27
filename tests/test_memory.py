@@ -8,7 +8,7 @@ from unittest import mock
 
 from passmgr import cli, crypto, keystore, secmem, vault
 from passmgr.crypto import AuthFailure
-from .helpers import GOOD_PW, BaseCase
+from .helpers import GOOD_PW, BaseCase, posix_only
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -208,6 +208,7 @@ class GeneratorTests(unittest.TestCase):
 
 
 class HardeningTests(unittest.TestCase):
+    @posix_only
     def test_harden_process_in_subprocess(self):
         code = (
             "import os, sys, resource, ctypes\n"

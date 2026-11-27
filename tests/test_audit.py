@@ -7,7 +7,7 @@ from contextlib import redirect_stderr
 from unittest import mock
 
 from passmgr import audit, vault
-from .helpers import GOOD_PW, OTHER_PW, BaseCase
+from .helpers import GOOD_PW, OTHER_PW, BaseCase, needs_symlinks, posix_only
 
 
 class AuditLogTests(BaseCase):
@@ -31,8 +31,9 @@ class AuditLogTests(BaseCase):
                           "reason": "ok", "count": 3, "locked": True})
         self.assertRegex(entry["ts"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         self.assertEqual(entry["pid"], os.getpid())
-        mode = stat.S_IMODE(os.stat(os.path.join(self.base, audit.LOG_NAME)).st_mode)
-        self.assertEqual(mode, 0o600)
+        if os.name == "posix":
+            mode = stat.S_IMODE(os.stat(os.path.join(self.base, audit.LOG_NAME)).st_mode)
+            self.assertEqual(mode, 0o600)
 
     def test_only_allow_listed_fields_are_logged(self):
         audit.configure(self.base, create=True)
@@ -76,6 +77,7 @@ class AuditLogTests(BaseCase):
         self.assertIn("audit.log.1", names)
         self.assertLess(os.path.getsize(os.path.join(self.base, "audit.log")), 600)
 
+    @needs_symlinks
     def test_symlinked_log_is_not_followed(self):
         audit.configure(self.base, create=True)
         victim = os.path.join(self.root, "victim.txt")
@@ -90,6 +92,7 @@ class AuditLogTests(BaseCase):
             self.assertEqual(fh.read(), "untouched")
         self.assertEqual(err.getvalue().count("Warning"), 1)    # warns once, never raises
 
+    @posix_only
     def test_unsafe_log_permissions_are_refused(self):
         audit.configure(self.base, create=True)
         path = os.path.join(self.base, audit.LOG_NAME)

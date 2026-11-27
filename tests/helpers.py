@@ -8,6 +8,21 @@ from unittest import mock
 
 from passmgr import audit, keystore
 
+def _symlinks_work() -> bool:
+    d = tempfile.mkdtemp()
+    try:
+        os.symlink(d, os.path.join(d, "probe"))
+        return True
+    except (OSError, NotImplementedError):
+        return False
+    finally:
+        shutil.rmtree(d, True)
+
+
+# Windows has no Unix permission bits and needs a privilege for symlinks.
+posix_only = unittest.skipUnless(os.name == "posix", "needs POSIX file permissions")
+needs_symlinks = unittest.skipUnless(_symlinks_work(), "symlinks not available on this system")
+
 GOOD_PW = "Correct-Horse-9-Battery"
 OTHER_PW = "Another-Strong-Passw0rd!"
 
@@ -39,8 +54,3 @@ class BaseCase(unittest.TestCase):
         path = os.path.join(self.base, audit.LOG_NAME)
         with open(path, encoding="utf-8") as fh:
             return fh.read()
-
-
-def read_text(path):
-    with open(path, "r", encoding="utf-8") as fh:
-        return fh.read()

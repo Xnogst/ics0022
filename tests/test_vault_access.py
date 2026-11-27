@@ -11,7 +11,7 @@ from passmgr import access, audit, crypto, keystore, secmem, validation, vault
 from passmgr.access import Action
 from passmgr.crypto import AuthFailure
 from passmgr.errors import AccessDenied, UserError, ValidationError
-from .helpers import GOOD_PW, OTHER_PW, BaseCase
+from .helpers import GOOD_PW, OTHER_PW, BaseCase, needs_symlinks, posix_only
 
 
 def udir(base, user):
@@ -27,10 +27,13 @@ class StoreLifecycleTests(BaseCase):
     def test_init_layout_and_permissions(self):
         vault.init_store(self.base, "Alice", GOOD_PW)
         d = udir(self.base, "alice")
-        for path in (self.base, os.path.join(self.base, "users"), d):
-            self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700, path)
+        if os.name == "posix":
+            for path in (self.base, os.path.join(self.base, "users"), d):
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o700, path)
+            for name in ("keystore.json", "vault.enc"):
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, name)).st_mode), 0o600)
         for name in ("keystore.json", "vault.enc"):
-            self.assertEqual(stat.S_IMODE(os.stat(os.path.join(d, name)).st_mode), 0o600)
+            self.assertTrue(os.path.isfile(os.path.join(d, name)))
         self.assertTrue(vault.is_initialized(self.base, "alice"))
         self.assertFalse(vault.is_initialized(self.base, "bob"))
 
@@ -47,12 +50,14 @@ class StoreLifecycleTests(BaseCase):
             vault.init_store(self.base, "carol", "weak")
         self.assertFalse(os.path.exists(udir(self.base, "carol")))
 
+    @posix_only
     def test_refuses_group_accessible_directory(self):
         os.makedirs(self.base, mode=0o755)
         os.chmod(self.base, 0o755)
         with self.assertRaises(Exception):
             vault.init_store(self.base, "alice", GOOD_PW)
 
+    @needs_symlinks
     def test_refuses_symlinked_user_directory(self):
         vault.init_store(self.base, "alice", GOOD_PW)
         target = os.path.join(self.root, "elsewhere")
@@ -201,6 +206,7 @@ class AuthenticationTests(BaseCase):
         with self.assertRaises(AuthFailure):
             vault.open_store(self.base, "alice", GOOD_PW)
 
+    @posix_only
     def test_unsafe_permissions_refused(self):
         os.chmod(os.path.join(udir(self.base, "alice"), "vault.enc"), 0o644)
         with self.assertRaises(Exception) as cm:

@@ -25,6 +25,13 @@ generated, and `get --copy` puts them on the clipboard.
 > Vault format changed in Checkpoint 3 (version 2: per-user binding). Vaults made by
 > Checkpoint 2 are not readable; create new ones with `init`.
 
+### Windows notes
+
+Run the program from PowerShell or cmd (`python -m passmgr --user alice init`). In Git Bash
+(mintty) password prompts need a real console: prefix the command with `winpty`.
+Windows has no Unix permission bits, so the owner/permission checks and the permission
+tests are skipped there; process hardening (core-dump limit, non-dumpable) is Linux/POSIX only.
+
 ## Layout
 
 | Module | Role |

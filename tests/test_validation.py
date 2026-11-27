@@ -140,7 +140,7 @@ class NumbersAndPathsTests(unittest.TestCase):
 
     def test_directory(self):
         self.assertTrue(os.path.isabs(validation.validate_directory("relative/dir")))
-        self.assertEqual(validation.validate_directory("~/x"), os.path.expanduser("~/x"))
+        self.assertEqual(validation.validate_directory("~/x"), os.path.abspath(os.path.expanduser("~/x")))
         for bad in ("", "a\x00b", "a\nb", "x" * 5000, None, 5):
             with self.assertRaises(ValidationError):
                 validation.validate_directory(bad)
