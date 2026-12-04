@@ -7,7 +7,7 @@ import weakref
 from . import access, audit, crypto, keystore, safeio, secmem, validation
 from .access import Action
 from .crypto import AuthFailure
-from .errors import UserError, ValidationError  # noqa: F401  (UserError re-exported)
+from .errors import UserError, ValidationError
 
 MAGIC = b"PMVR"
 VERSION = 2
@@ -21,16 +21,11 @@ _RECORD_FIELDS = frozenset({"owner", "username", "password", "notes", "created",
 
 
 def _vault_aad(user: str) -> bytes:
-    """Authenticated header + owner: a vault file only decrypts for its owner."""
     u = user.encode("utf-8")
     return HEADER + bytes([len(u)]) + u
 
 
-# ------------------------------------------------------------------- records
-
 class Record:
-    """One credential entry. The password lives in a wipeable bytearray."""
-
     __slots__ = ("service", "owner", "username", "notes", "password", "created", "updated")
 
     def __init__(self, service, owner, username, notes, password, created, updated):
@@ -38,7 +33,7 @@ class Record:
         self.owner = owner
         self.username = username
         self.notes = notes
-        self.password = password          # bytearray
+        self.password = password
         self.created = created
         self.updated = updated
 
@@ -57,7 +52,6 @@ class Record:
 
     @classmethod
     def from_json(cls, service: str, data, expected_owner: str) -> "Record":
-        """Strictly validate one stored entry; raises ValueError on anything odd."""
         if not isinstance(data, dict) or set(data) != _RECORD_FIELDS:
             raise ValueError("record schema")
         try:
@@ -78,7 +72,7 @@ class Record:
             password = secmem.as_secret(data["password"])
         except (ValidationError, UnicodeEncodeError):
             raise ValueError("field") from None
-        data["password"] = None           # drop the str reference we can drop
+        data["password"] = None
         try:
             validation.validate_secret(password, "password",
                                        max_chars=validation.MAX_ENTRY_PASSWORD_LEN,
@@ -89,8 +83,6 @@ class Record:
         return cls(service, expected_owner, username, notes, password,
                    data["created"], data["updated"])
 
-
-# --------------------------------------------------------------- (de)serialising
 
 def encrypt_vault(mk, user: str, records: dict) -> bytes:
     entries = {service: rec.to_json() for service, rec in sorted(records.items())}
@@ -106,7 +98,6 @@ def encrypt_vault(mk, user: str, records: dict) -> bytes:
 
 
 def decrypt_vault(mk, user: str, blob: bytes) -> dict:
-    """Decrypt and strictly validate a vault; returns {service: Record}."""
     if len(blob) < HEADER_LEN + crypto.TAG_LEN or blob[: len(HEADER)] != HEADER:
         raise AuthFailure(crypto.GENERIC_AUTH_ERROR)
     iv = blob[len(HEADER): HEADER_LEN]
@@ -140,8 +131,6 @@ def decrypt_vault(mk, user: str, blob: bytes) -> dict:
     return records
 
 
-# -------------------------------------------------------------------- session
-
 _open_sessions = weakref.WeakSet()
 
 
@@ -152,12 +141,6 @@ def _close_open_sessions() -> None:
 
 
 class Session:
-    """An unlocked vault for exactly one authenticated user.
-
-    All record operations are methods of the session and every one of them
-    calls ``access.authorize`` before reading or changing a record.
-    """
-
     def __init__(self, directory: str, user: str, mk: bytearray, records: dict):
         self.directory = directory
         self.user = user
@@ -230,6 +213,44 @@ class Session:
         audit.event("entry_update" if existing else "entry_add", "success",
                     user=self.user, record_ref=ref)
 
+    def update_entry(self, service: str, *, username=None, notes=None, password=None) -> list:
+        self._require_open()
+        service = validation.validate_service(service)
+        ref = audit.record_ref(self.user, service)
+        rec = self._records.get(service)
+        if rec is None:
+            audit.event("entry_update", "failure", user=self.user, reason="not_found",
+                        record_ref=ref)
+            raise UserError(f"No entry named '{service}'.")
+        access.authorize(self.user, rec.owner, Action.UPDATE, record_ref=ref)
+        if username is None and notes is None and password is None:
+            raise UserError("Nothing to update: give --username, --notes, --password or --generate.")
+        if username is not None:
+            username = validation.validate_account(username)
+        if notes is not None:
+            notes = validation.validate_notes(notes)
+        if password is not None:
+            validation.validate_secret(password, "password",
+                                       max_chars=validation.MAX_ENTRY_PASSWORD_LEN,
+                                       field="password")
+        changed = []
+        if username is not None:
+            rec.username = username
+            changed.append("username")
+        if notes is not None:
+            rec.notes = notes
+            changed.append("notes")
+        if password is not None:
+            new_pw = secmem.as_secret(password)
+            secmem.lock(new_pw)
+            rec.wipe()
+            rec.password = new_pw
+            changed.append("password")
+        rec.updated = int(time.time())
+        audit.event("entry_update", "success", user=self.user, record_ref=ref,
+                    field=",".join(changed))
+        return changed
+
     def delete_entry(self, service: str) -> None:
         self._require_open()
         service = validation.validate_service(service)
@@ -266,8 +287,6 @@ class Session:
         self.close()
 
 
-# ------------------------------------------------------------------ store API
-
 def user_dir(directory: str, user: str) -> str:
     return os.path.join(directory, USERS_DIR, user)
 
@@ -303,12 +322,6 @@ def _unlock_failed(user: str) -> AuthFailure:
 
 
 def open_store(directory: str, user: str, password) -> Session:
-    """Authenticate ``user`` and return their unlocked Session.
-
-    Unknown user, wrong password and corrupted files all produce the same
-    AuthFailure, and unknown users still pay the KDF cost, so neither the
-    message nor the timing reveals which accounts exist.
-    """
     user = validation.validate_user(user)
     udir = user_dir(directory, user)
     ks_path, vault_path = _paths(udir)

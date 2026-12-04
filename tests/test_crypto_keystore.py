@@ -77,9 +77,9 @@ class KeystoreTests(BaseCase):
         crypto.zeroize(mk)
         with self.assertRaises(AuthFailure):
             keystore.unlock(ks, OTHER_PW, "alice")
-        with self.assertRaises(AuthFailure):            # right password, other user
+        with self.assertRaises(AuthFailure):
             keystore.unlock(ks, GOOD_PW, "bob")
-        forged = dict(ks, user="bob")                    # relabelled keystore
+        forged = dict(ks, user="bob")
         with self.assertRaises(AuthFailure):
             keystore.unlock(forged, GOOD_PW, "bob")
 

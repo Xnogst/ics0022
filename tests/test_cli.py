@@ -1,5 +1,3 @@
-"""End-to-end CLI behaviour: validation before prompts, secure errors, isolation."""
-
 import io
 import os
 import unittest
@@ -12,7 +10,6 @@ from .helpers import GOOD_PW, OTHER_PW, BaseCase
 
 class CliCase(BaseCase):
     def run_cli(self, *argv, secrets=(), user="alice", answers=()):
-        """Run main() with scripted secret prompts; returns (code, stdout, stderr, buffers)."""
         queue = [bytearray(s.encode()) if isinstance(s, str) else s for s in secrets]
         handed_out = list(queue)
 
@@ -119,6 +116,54 @@ class WorkflowTests(CliCase):
         self.add("site2", "Entry-Pa55word-1")
         self.assertEqual(self.run_cli("delete", "site2", "-y", secrets=[GOOD_PW])[0], 0)
 
+    def test_update_changes_only_the_given_fields(self):
+        self.init()
+        self.add("site", "Entry-Pa55word-1", "alice", GOOD_PW, "-u", "old", "--notes", "keep")
+        code, out, err, _ = self.run_cli("update", "site", "-u", "new", secrets=[GOOD_PW])
+        self.assertEqual(code, 0, err)
+        self.assertIn("username", out)
+        with vault.open_store(self.base, "alice", GOOD_PW) as s:
+            rec = s.get_entry("site")
+            self.assertEqual((rec.username, rec.notes, bytes(rec.password)),
+                             ("new", "keep", b"Entry-Pa55word-1"))
+        self.assertEqual(self.run_cli("update", "site", "--notes", "", secrets=[GOOD_PW])[0], 0)
+        with vault.open_store(self.base, "alice", GOOD_PW) as s:
+            self.assertEqual(s.get_entry("site").notes, "")
+
+    def test_update_password_prompted_and_generated(self):
+        self.init()
+        self.add("site", "Entry-Pa55word-1")
+        code, out, err, bufs = self.run_cli("update", "site", "--password",
+                                            secrets=[GOOD_PW, "Newer-Pa55word-2", "Newer-Pa55word-2"])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("Newer-Pa55word-2", out + err)
+        self.assertTrue(all(secmem.is_zeroed(b) for b in bufs))
+        with vault.open_store(self.base, "alice", GOOD_PW) as s:
+            self.assertEqual(bytes(s.get_entry("site").password), b"Newer-Pa55word-2")
+        code, out, err, _ = self.run_cli("update", "site", "--generate", "--length", "40",
+                                         secrets=[GOOD_PW])
+        self.assertEqual(code, 0, err)
+        self.assertIn("not displayed", out)
+        with vault.open_store(self.base, "alice", GOOD_PW) as s:
+            self.assertEqual(len(s.get_entry("site").password), 40)
+
+    def test_update_rejections(self):
+        self.init()
+        self.add("site", "Entry-Pa55word-1")
+        for argv in (("update", "site"), ("update", "site", "--notes", "a\x1b[2Jb"),
+                     ("update", "../x", "-u", "y")):
+            with self.subTest(argv=argv):
+                code, out, err, _ = self.run_cli(*argv, secrets=[])
+                self.assertEqual(code, 1)
+        with self.assertRaises(SystemExit) as cm, redirect_stderr(io.StringIO()):
+            self.run_cli("update", "site", "-p", "-g", secrets=[])
+        self.assertEqual(cm.exception.code, 2)
+        code, out, err, _ = self.run_cli("update", "missing", "-u", "x", secrets=[GOOD_PW])
+        self.assertEqual(code, 1)
+        self.assertIn("No entry", err)
+        code, out, err, _ = self.run_cli("update", "site", "-u", "x", secrets=[OTHER_PW])
+        self.assertEqual(code, 1)
+
     def test_passwd(self):
         self.init()
         code, out, err, _ = self.run_cli("passwd", secrets=[GOOD_PW, OTHER_PW, OTHER_PW])
@@ -140,7 +185,7 @@ class ValidationBeforePromptTests(CliCase):
                  ("delete", "a\tb"), ("get", "   ")]
         for argv in cases:
             with self.subTest(argv=argv):
-                code, out, err, _ = self.run_cli(*argv, secrets=[])      # any prompt would fail
+                code, out, err, _ = self.run_cli(*argv, secrets=[])
                 self.assertEqual(code, 1)
                 self.assertTrue(err.startswith("Error:"))
 
@@ -240,9 +285,9 @@ class MemoryHandlingCliTests(CliCase):
 
     def test_buffers_wiped_on_failure_paths_too(self):
         self.init()
-        _, _, _, bufs = self.run_cli("list", secrets=[OTHER_PW])        # wrong password
+        _, _, _, bufs = self.run_cli("list", secrets=[OTHER_PW])
         self.assertTrue(all(secmem.is_zeroed(b) for b in bufs))
-        _, _, _, bufs = self.run_cli("init", secrets=["weak", "weak"])  # policy failure
+        _, _, _, bufs = self.run_cli("init", secrets=["weak", "weak"])
         self.assertTrue(all(secmem.is_zeroed(b) for b in bufs))
         _, _, _, bufs = self.run_cli("passwd", secrets=[GOOD_PW, OTHER_PW, "mismatch-Pa55-1"])
         self.assertTrue(all(secmem.is_zeroed(b) for b in bufs))

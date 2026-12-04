@@ -25,7 +25,6 @@ OTHER_PW = "Another-Strong-Passw0rd!"
 
 
 class BaseCase(unittest.TestCase):
-
     def setUp(self):
         self._old_umask = os.umask(0o077)
         patcher = mock.patch.dict(keystore.DEFAULT_KDF, keystore.MIN_KDF)

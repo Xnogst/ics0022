@@ -243,8 +243,6 @@ class ChangePasswordTests(BaseCase):
 
 
 class CrossUserIsolationTests(BaseCase):
-    """Per-user access control, layer 1: separate keys, files and bindings."""
-
     def setUp(self):
         super().setUp()
         vault.init_store(self.base, "alice", GOOD_PW)
@@ -277,8 +275,6 @@ class CrossUserIsolationTests(BaseCase):
             vault.open_store(self.base, "bob", OTHER_PW)
 
     def test_whole_account_copied_under_another_name_is_useless(self):
-        """Even with alice's password, keystore + vault renamed to 'mallory' fail:
-        the owner name is authenticated in both files."""
         vault.init_store(self.base, "mallory", "Mallory-Passw0rd-9!")
         for name in ("keystore.json", "vault.enc"):
             shutil.copy(os.path.join(udir(self.base, "alice"), name),
@@ -287,7 +283,6 @@ class CrossUserIsolationTests(BaseCase):
             vault.open_store(self.base, "mallory", GOOD_PW)
 
     def test_vault_aad_binds_owner_even_with_the_right_key(self):
-        """Direct check of layer 1: same master key, different claimed owner."""
         mk = crypto.random_secret(32)
         blob = vault.encrypt_vault(mk, "alice", {})
         vault.decrypt_vault(mk, "alice", blob)
@@ -300,8 +295,6 @@ class CrossUserIsolationTests(BaseCase):
 
 
 class AccessControlTests(BaseCase):
-    """Per-user access control, layer 2: authorize() on every record operation."""
-
     def setUp(self):
         super().setUp()
         audit.configure(self.base, create=True)
@@ -334,6 +327,31 @@ class AccessControlTests(BaseCase):
         self.assertIn("shared-name", s._records)
         logged = {e["action"] for e in self.denied_events()}
         self.assertEqual(logged, {"read", "update", "delete", "list"})
+
+    def test_update_of_a_foreign_record_is_denied_and_changes_nothing(self):
+        s = self.session
+        before = bytes(s._records["shared-name"].password)
+        with self.assertRaises(AccessDenied):
+            s.update_entry("shared-name", username="x", password="evil-password-1")
+        rec = s._records["shared-name"]
+        self.assertEqual((rec.username, bytes(rec.password)), ("u", before))
+        self.assertEqual([e["action"] for e in self.denied_events()], ["update"])
+
+    def test_update_validates_everything_before_changing_anything(self):
+        s = self.session
+        rec = s._records["mine"]
+        old_pw = rec.password
+        with self.assertRaises(ValidationError):
+            s.update_entry("mine", username="ok", notes="bad\u202enote")
+        self.assertEqual((rec.username, bytes(rec.password)), ("u", b"my-password-1"))
+        changed = s.update_entry("mine", password="brand-new-pass-3")
+        self.assertEqual(changed, ["password"])
+        self.assertTrue(secmem.is_zeroed(old_pw))
+        self.assertEqual(bytes(rec.password), b"brand-new-pass-3")
+        with self.assertRaises(UserError):
+            s.update_entry("mine")
+        with self.assertRaises(UserError):
+            s.update_entry("nope", username="x")
 
     def test_denials_are_logged_with_user_and_opaque_record_ref(self):
         with self.assertRaises(AccessDenied):
@@ -368,8 +386,6 @@ class AccessControlTests(BaseCase):
 
 
 class MalformedPayloadTests(BaseCase):
-    """A vault that decrypts correctly but holds hostile/garbled data is rejected."""
-
     def blob(self, mk, user, payload):
         raw = json.dumps(payload).encode()
         iv, ct = crypto.encrypt(mk, raw, vault._vault_aad(user))

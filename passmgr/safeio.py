@@ -86,13 +86,8 @@ def _fsync_dir(directory: str) -> None:
     finally:
         os.close(fd)
 
-# ---------------------------------------------------------------------------
-# Checkpoint 3 additions: nested private directories and a private, append-only
-# file used by the audit log.
-# ---------------------------------------------------------------------------
 
 def ensure_private_tree(base: str, *parts: str) -> str:
-    """Create/verify ``base`` and every nested component as a private directory."""
     path = base
     ensure_private_dir(path)
     for part in parts:
@@ -102,8 +97,6 @@ def ensure_private_tree(base: str, *parts: str) -> str:
 
 
 def open_private_append(path: str) -> int:
-    """Open (creating with 0600) a regular file for appending; refuse symlinks,
-    foreign owners and group/world-accessible files. Returns a file descriptor."""
     try:
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | NOFOLLOW | CLOEXEC, 0o600)
     except OSError as exc:
@@ -124,8 +117,6 @@ def open_private_append(path: str) -> int:
 
 
 def rotate_private(path: str, max_bytes: int) -> None:
-    """If ``path`` has grown past ``max_bytes`` move it to ``path + '.1'``
-    (replacing an older backup). Symlinks and non-regular files are rejected."""
     try:
         st = os.lstat(path)
     except FileNotFoundError:

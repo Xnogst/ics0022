@@ -24,7 +24,6 @@ def random_bytes(n: int) -> bytes:
 
 
 def random_secret(n: int) -> bytearray:
-    """Random key material in a wipeable, memory-locked buffer."""
     raw = os.urandom(n)
     try:
         buf = bytearray(raw)
@@ -35,17 +34,10 @@ def random_secret(n: int) -> bytearray:
 
 
 def zeroize(buf) -> None:
-    """Wipe ``buf`` in place and release its memory lock (see secmem)."""
     secmem.wipe(buf)
 
 
 def _kdf_input(password) -> bytes:
-    """Private ``bytes`` copy of the NFKC-normalised UTF-8 password.
-
-    ASCII passwords (the common case) never become ``str``; non-ASCII ones go
-    through a transient ``str`` because normalisation needs one. The caller
-    wipes the returned copy.
-    """
     work = secmem.as_secret(password)
     try:
         if work.isascii():
@@ -83,8 +75,6 @@ def derive_kek(password, salt: bytes, time_cost: int, memory_cost: int,
 
 
 def _key_bytes(key) -> bytes:
-    """Short-lived ``bytes`` copy of a key (the AEAD API wants bytes); the
-    caller wipes it as soon as the operation finishes."""
     if len(key) != KEY_LEN:
         raise ValueError("keys must be 256 bits")
     tmp = bytearray(key)
@@ -105,8 +95,6 @@ def encrypt(key, plaintext, aad: bytes):
 
 
 def decrypt(key, iv: bytes, ciphertext: bytes, aad: bytes) -> bytearray:
-    """Authenticated decryption. Returns the plaintext in a wipeable bytearray
-    which the caller must zeroize."""
     k = _key_bytes(key)
     try:
         pt = AESGCM(k).decrypt(iv, ciphertext, aad)

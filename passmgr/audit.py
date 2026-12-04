@@ -73,7 +73,6 @@ def _clean(value):
 
 
 def event(name: str, outcome: str, user=None, **fields) -> None:
-    """Record one event. ``outcome`` is 'success', 'failure' or 'denied'."""
     if not _logger.handlers:
         return
     entry = {

@@ -1,5 +1,3 @@
-"""Memory-handling checks: secrets are wiped, buffers are bytearrays, process is hardened."""
-
 import os
 import subprocess
 import sys
@@ -32,8 +30,8 @@ class ZeroizeTests(unittest.TestCase):
         secmem.zeroize(None)
         secmem.zeroize(bytearray())
         secmem.zeroize(b"")
-        secmem.zeroize(b"x")           # shared single-byte object must be left alone
-        secmem.zeroize("str")          # unsupported type: ignored
+        secmem.zeroize(b"x")
+        secmem.zeroize("str")
         self.assertEqual(b"x", b"x")
 
     def test_as_secret_returns_independent_copy(self):
@@ -51,7 +49,7 @@ class ZeroizeTests(unittest.TestCase):
 
     def test_lock_and_wipe_are_safe(self):
         buf = bytearray(b"k" * 32)
-        self.assertIn(secmem.lock(buf), (True, False))   # False if RLIMIT_MEMLOCK is 0
+        self.assertIn(secmem.lock(buf), (True, False))
         secmem.wipe(buf)
         self.assertTrue(secmem.is_zeroed(buf))
         self.assertFalse(secmem.lock(b"immutable"))
@@ -71,9 +69,9 @@ class CryptoWipingTests(unittest.TestCase):
         with mock.patch.object(crypto, "hash_secret_raw", fake_hash):
             kek = crypto.derive_kek(bytearray(b"my master password"), b"s" * 16, 2, 19456, 1)
         self.assertIsInstance(kek, bytearray)
-        self.assertEqual(kek, seen["raw_copy"])              # correct key returned
+        self.assertEqual(kek, seen["raw_copy"])
         self.assertEqual(bytes(seen["secret"]), bytes(len(b"my master password")))
-        self.assertEqual(bytes(seen["raw"]), bytes(32))      # library's raw output wiped
+        self.assertEqual(bytes(seen["raw"]), bytes(32))
         crypto.zeroize(kek)
 
     def test_non_ascii_password_is_normalised_and_wiped(self):
@@ -86,7 +84,7 @@ class CryptoWipingTests(unittest.TestCase):
 
         with mock.patch.object(crypto, "hash_secret_raw", fake_hash):
             crypto.zeroize(crypto.derive_kek("cafe\u0301-\uff21", b"s" * 16, 2, 19456, 1))
-        self.assertEqual(seen["value"], "caf\u00e9-A".encode())   # NFKC applied
+        self.assertEqual(seen["value"], "caf\u00e9-A".encode())
         self.assertEqual(bytes(seen["secret"]), bytes(len(seen["value"])))
 
     def test_key_copy_wiped_after_encrypt_and_decrypt(self):
@@ -111,7 +109,7 @@ class CryptoWipingTests(unittest.TestCase):
         self.assertEqual(len(keys), 2)
         for k in keys:
             self.assertEqual(bytes(k), bytes(32))
-        self.assertTrue(any(key))                    # caller's key untouched
+        self.assertTrue(any(key))
         self.assertEqual(pt, bytearray(b"hello"))
         crypto.zeroize(key)
 
@@ -182,7 +180,7 @@ class SessionWipingTests(BaseCase):
     def test_closed_session_refuses_operations(self):
         session = vault.open_store(self.base, "alice", GOOD_PW)
         session.close()
-        session.close()                                   # idempotent
+        session.close()
         for call in (session.list_entries, session.save,
                      lambda: session.get_entry("x"),
                      lambda: session.add_entry("x", "", "pw"),

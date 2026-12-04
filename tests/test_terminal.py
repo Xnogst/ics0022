@@ -9,7 +9,7 @@ from passmgr.errors import UserError
 try:
     import pty
     import termios
-except ImportError:          # Windows
+except ImportError:
     pty = termios = None
 
 
@@ -33,8 +33,8 @@ class ReadSecretTests(unittest.TestCase):
         self.assertIsInstance(secret, bytearray)
         self.assertEqual(bytes(secret), "pässw0rd-é".encode())
         self.assertIn(b"Password: ", echoed)
-        self.assertNotIn(b"ssw0rd", echoed)                       # typed text never echoed
-        self.assertTrue(termios.tcgetattr(slave)[3] & termios.ECHO)   # terminal restored
+        self.assertNotIn(b"ssw0rd", echoed)
+        self.assertTrue(termios.tcgetattr(slave)[3] & termios.ECHO)
         secmem.wipe(secret)
 
     def test_line_editing_and_crlf(self):

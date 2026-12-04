@@ -1,4 +1,4 @@
-# passmgr — ICS0022 password manager (Checkpoint 3)
+# passmgr — ICS0022 Secure Programming final project
 
 A local, multi-user, command-line password manager written in Python.
 Secrets are encrypted with AES-256-GCM under a random master key that is wrapped
@@ -13,6 +13,7 @@ python -m passmgr --user alice init            # create alice's vault
 python -m passmgr --user alice add github -u me --generate
 python -m passmgr --user alice list
 python -m passmgr --user alice get github --copy   # clipboard clears after 20 s
+python -m passmgr --user alice update github --notes "work" --generate
 python -m passmgr --user alice delete github
 python -m passmgr --user alice passwd
 ```
@@ -22,8 +23,11 @@ sets the data directory (default `~/.config/passmgr`). Every user has a separate
 under `<dir>/users/<user>/`. Passwords are never printed; they are typed without echo or
 generated, and `get --copy` puts them on the clipboard.
 
-> Vault format changed in Checkpoint 3 (version 2: per-user binding). Vaults made by
-> Checkpoint 2 are not readable; create new ones with `init`.
+**Full user manual: [MANUAL.md](MANUAL.md)** (every command and option, messages, exit codes,
+audit log format, troubleshooting).
+
+> Vault format version 2 (per-user binding). Vaults made by Checkpoint 2 are not readable;
+> create new ones with `init`.
 
 ### Windows notes
 
@@ -45,7 +49,7 @@ tests are skipped there; process hardening (core-dump limit, non-dumpable) is Li
 | `audit.py` | JSON-lines audit log (allow-listed fields, `0600`, rotated) |
 | `crypto.py`, `keystore.py`, `safeio.py` | primitives, key wrapping, safe file I/O |
 
-## Checkpoint 3 requirements → implementation
+## Requirements → implementation
 
 * **Secure memory handling** — secrets live in `bytearray`s, are wiped as soon as they are
   no longer needed (typed passwords, KDF input, keys, decrypted vault, record passwords),
@@ -57,6 +61,7 @@ tests are skipped there; process hardening (core-dump limit, non-dumpable) is Li
   details go only to the log.
 * **Per-user access control** — separate keys/files per user, owner bound into both
   files' authenticated data, plus `authorize()` before every list/read/create/update/delete.
+* **Add / retrieve / update / delete** — `add`, `get`, `list`, `update`, `delete` commands.
 
 ## Tests
 

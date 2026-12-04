@@ -17,7 +17,6 @@ CLIPBOARD_SECONDS = 20
 
 
 def harden_process() -> None:
-    """Reduce what a crash or a local attacker can learn from this process."""
     os.umask(0o077)
     try:
         import resource
@@ -28,7 +27,6 @@ def harden_process() -> None:
 
 
 def generate_password(length: int = 20) -> bytearray:
-    """Random password in a wipeable bytearray (never a str)."""
     length = validation.validate_int(length, 12, 128, "generated password length", "length")
     symbols = b"!@#$%^&*()-_=+[]{};:,.?"
     pools = [string.ascii_lowercase.encode(), string.ascii_uppercase.encode(),
@@ -76,7 +74,6 @@ def _user(args) -> str:
 
 
 def _open(args, user: str) -> vault.Session:
-    """Prompt for the master password, unlock, and wipe the typed password."""
     with terminal.secret("Master password: ") as master:
         return vault.open_store(args.directory, user, master)
 
@@ -152,11 +149,40 @@ def cmd_get(args) -> int:
     return 0
 
 
+def cmd_update(args) -> int:
+    service = validation.validate_service(args.service)
+    username = None if args.username is None else validation.validate_account(args.username)
+    notes = None if args.notes is None else validation.validate_notes(args.notes)
+    if username is None and notes is None and not (args.password or args.generate):
+        raise UserError("Nothing to update: give --username, --notes, --password or --generate.")
+    user = _user(args)
+    with _open(args, user) as session:
+        session.get_entry(service)
+        if args.generate:
+            secret = generate_password(args.length)
+            try:
+                changed = session.update_entry(service, username=username, notes=notes,
+                                               password=secret)
+            finally:
+                secmem.wipe(secret)
+        elif args.password:
+            prompt = f"New password for '{terminal.safe_text(service)}': "
+            with terminal.new_secret(prompt) as secret:
+                changed = session.update_entry(service, username=username, notes=notes,
+                                               password=secret)
+        else:
+            changed = session.update_entry(service, username=username, notes=notes)
+        session.save()
+    print(f"Updated '{terminal.safe_text(service)}': {', '.join(changed)}."
+          + (" New password generated (not displayed)." if args.generate else ""))
+    return 0
+
+
 def cmd_delete(args) -> int:
     service = validation.validate_service(args.service)
     user = _user(args)
     with _open(args, user) as session:
-        session.get_entry(service)                      # exists and is ours
+        session.get_entry(service)
         if not args.yes:
             answer = input(f"Type the service name '{terminal.safe_text(service)}' "
                            f"to confirm deletion: ")
@@ -177,8 +203,6 @@ def cmd_passwd(args) -> int:
     print("Master password changed. The vault itself was not modified.")
     return 0
 
-
-# ---------- entry point ----------
 
 def _int_range(lo: int, hi: int, name: str):
     def convert(text: str) -> int:
@@ -221,6 +245,19 @@ def build_parser() -> argparse.ArgumentParser:
                    help="seconds before the clipboard is cleared (1-300)")
     g.set_defaults(func=cmd_get)
 
+    u = sub.add_parser("update", help="change the username, notes or password of an entry")
+    u.add_argument("service")
+    u.add_argument("--username", "-u", default=None, help="new account name")
+    u.add_argument("--notes", default=None, help="new notes ('' clears them)")
+    pw = u.add_mutually_exclusive_group()
+    pw.add_argument("--password", "-p", action="store_true",
+                    help="prompt for a new password (no echo)")
+    pw.add_argument("--generate", "-g", action="store_true",
+                    help="replace the password with a random one")
+    u.add_argument("--length", type=_int_range(12, 128, "length"), default=20,
+                   help="length for --generate (12-128)")
+    u.set_defaults(func=cmd_update)
+
     d = sub.add_parser("delete", help="delete an entry")
     d.add_argument("service")
     d.add_argument("--yes", "-y", action="store_true", help="skip confirmation")
@@ -235,8 +272,6 @@ def _raise_interrupt(signum, frame):
 
 
 def _install_signal_handlers() -> dict:
-    """Turn SIGTERM/SIGHUP into KeyboardInterrupt so cleanup (wiping secrets,
-    clearing the clipboard) still runs."""
     previous = {}
     for name in ("SIGTERM", "SIGHUP"):
         sig = getattr(signal, name, None)
@@ -259,7 +294,6 @@ def _restore_signal_handlers(previous: dict) -> None:
 
 
 def _origin(exc: BaseException) -> str:
-    """'file.py:123' of the innermost frame: where it failed, never what it held."""
     tb = exc.__traceback__
     while tb is not None and tb.tb_next is not None:
         tb = tb.tb_next
@@ -282,10 +316,10 @@ def main(argv=None) -> int:
     except EOFError:
         print("\nAborted.", file=sys.stderr)
         return 1
-    except AuthFailure:                       # already audited by the vault layer
+    except AuthFailure:
         print(crypto.GENERIC_AUTH_ERROR, file=sys.stderr)
         return 1
-    except AccessDenied as exc:               # already audited by access.authorize
+    except AccessDenied as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except (UserError, safeio.SafeIOError) as exc:
@@ -293,7 +327,7 @@ def main(argv=None) -> int:
                     reason=type(exc).__name__, field=getattr(exc, "field", None))
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    except Exception as exc:  # no stack traces on screen: they can expose secrets
+    except Exception as exc:
         ref = secrets.token_hex(4)
         audit.event("internal_error", "failure", command=args.command,
                     error_type=type(exc).__name__, location=_origin(exc), ref=ref)

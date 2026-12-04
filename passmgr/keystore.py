@@ -6,9 +6,6 @@ from . import crypto, validation
 from .crypto import AuthFailure
 from .errors import ValidationError
 
-# Version 2 binds the keystore to its owner: the user name is stored in the
-# file and authenticated as part of the AES-GCM associated data, so a keystore
-# copied under another user's name no longer unlocks.
 FORMAT_VERSION = 2
 DEFAULT_KDF = {"time_cost": 3, "memory_cost": 65536, "parallelism": 4}
 MIN_KDF = {"time_cost": 2, "memory_cost": 19456, "parallelism": 1}
@@ -22,7 +19,6 @@ class PasswordPolicyError(ValidationError):
 
 
 def check_password_policy(password) -> None:
-    """Enforce the master-password policy. ``password`` may be str or bytes-like."""
     length = validation.validate_secret(
         password, "master password",
         max_chars=validation.MAX_MASTER_PASSWORD_LEN, field="master_password")
@@ -82,7 +78,6 @@ def _wrap(password, mk: bytearray, kdf: dict, user: str) -> dict:
 
 
 def create(password, user: str, kdf: dict = None):
-    """New keystore for ``user``. Returns (keystore dict, master key bytearray)."""
     kdf = validate_kdf(kdf or DEFAULT_KDF)
     mk = crypto.random_secret(crypto.KEY_LEN)
     try:
@@ -122,8 +117,6 @@ def rewrap(keystore: dict, old_password, new_password, user: str) -> dict:
 
 
 def burn_time(password) -> None:
-    """Spend the same KDF time as a real unlock. Used for unknown users so that
-    response time does not reveal whether an account exists."""
     kek = crypto.derive_kek(password, crypto.random_bytes(crypto.SALT_LEN), **DEFAULT_KDF)
     crypto.zeroize(kek)
 

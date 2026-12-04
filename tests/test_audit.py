@@ -12,7 +12,7 @@ from .helpers import GOOD_PW, OTHER_PW, BaseCase, needs_symlinks, posix_only
 
 class AuditLogTests(BaseCase):
     def test_noop_when_not_configured(self):
-        audit.event("anything", "success", user="alice")       # must not raise or create files
+        audit.event("anything", "success", user="alice")
         self.assertFalse(os.path.exists(self.base))
 
     def test_not_created_for_missing_dir_unless_requested(self):
@@ -50,7 +50,7 @@ class AuditLogTests(BaseCase):
         audit.event("e", "failure", user=evil, reason=evil)
         with open(os.path.join(self.base, audit.LOG_NAME), encoding="utf-8") as fh:
             raw = fh.read()
-        self.assertEqual(raw.count("\n"), 1)                     # still exactly one line
+        self.assertEqual(raw.count("\n"), 1)
         (entry,) = self.log_lines()
         self.assertEqual(entry["event"], "e")
         self.assertNotIn("\x1b", raw)
@@ -90,7 +90,7 @@ class AuditLogTests(BaseCase):
             audit.event("e", "success")
         with open(victim) as fh:
             self.assertEqual(fh.read(), "untouched")
-        self.assertEqual(err.getvalue().count("Warning"), 1)    # warns once, never raises
+        self.assertEqual(err.getvalue().count("Warning"), 1)
 
     @posix_only
     def test_unsafe_log_permissions_are_refused(self):
@@ -106,15 +106,13 @@ class AuditLogTests(BaseCase):
 
     def test_write_failure_never_breaks_the_caller(self):
         audit.configure(self.base, create=True)
-        os.mkdir(os.path.join(self.base, audit.LOG_NAME))        # a directory where the file should be
+        os.mkdir(os.path.join(self.base, audit.LOG_NAME))
         with redirect_stderr(io.StringIO()) as err:
             audit.event("e", "success")
         self.assertIn("could not be written", err.getvalue())
 
 
 class EndToEndAuditTests(BaseCase):
-    """Run a realistic session and prove the log is informative but secret-free."""
-
     SECRET_PW = "S3cr3t-Entry-Pa55word"
     SERVICE = "my-private-bank"
     ACCOUNT = "jane.doe@example.org"

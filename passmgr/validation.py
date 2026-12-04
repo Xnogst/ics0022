@@ -1,14 +1,3 @@
-"""Allow-list input validation for every field the program accepts.
-
-Rules of thumb used throughout:
-
-* validate type, then length (cheaply, before any expensive work), then content;
-* reject rather than silently "fix" input, except for Unicode NFC
-  normalisation and stripping plain spaces around names;
-* error messages never echo the rejected value;
-* secrets are validated as bytes-like objects so they need not become ``str``.
-"""
-
 import os
 import re
 import unicodedata
@@ -33,8 +22,6 @@ RESERVED_USERS = frozenset(
 
 
 def is_unsafe_char(ch: str) -> bool:
-    """True for control, format (e.g. bidi overrides, zero-width), surrogate,
-    private-use, unassigned, line/paragraph separator and non-ASCII space chars."""
     cat = unicodedata.category(ch)
     if cat[0] == "C" or cat in ("Zl", "Zp"):
         return True
@@ -45,12 +32,10 @@ def _fail(message: str, field: str):
     raise ValidationError(message, field)
 
 
-# ---------------------------------------------------------------- text fields
-
 def check_text(value, what: str, max_len: int, *, required: bool, field: str) -> str:
     if not isinstance(value, str):
         _fail(f"Invalid {what}.", field)
-    if len(value) > max_len * 8:                      # cheap guard before normalising
+    if len(value) > max_len * 8:
         _fail(f"{what.capitalize()} is too long (max {max_len} characters).", field)
     value = unicodedata.normalize("NFC", value)
     if required and not value:
@@ -78,22 +63,16 @@ def validate_notes(value) -> str:
 
 
 def validate_user(value) -> str:
-    """Account name that owns a vault. Also used as a directory name, so it is
-    restricted to a tiny ASCII alphabet (no path separators, dots or Unicode
-    look-alikes) and lower-cased for case-insensitive file systems."""
     if not isinstance(value, str) or len(value) > 64 or not value.isascii():
         _fail("Invalid user name.", "user")
-    value = value.lower()          # safe: ASCII only (e.g. no Kelvin-sign tricks)
+    value = value.lower()
     if not USER_RE.fullmatch(value) or value in RESERVED_USERS:
         _fail("User name must be 3-32 characters: lowercase letters, digits, '_' or '-', "
               "starting with a letter.", "user")
     return value
 
 
-# --------------------------------------------------------------------- secrets
-
 def _secret_chars(work: bytearray, what: str, field: str) -> int:
-    """Validate a secret held in ``work`` and return its length in characters."""
     if work.isascii():
         if any(b < 32 or b == 127 for b in work):
             _fail(f"{what.capitalize()} contains control characters.", field)
@@ -108,11 +87,6 @@ def _secret_chars(work: bytearray, what: str, field: str) -> int:
 
 
 def validate_secret(secret, what: str, *, max_chars: int, field: str, min_chars: int = 1) -> int:
-    """Validate a secret (str or bytes-like) without mutating or keeping it.
-
-    Returns its length in characters. ASCII secrets are checked at byte level;
-    only non-ASCII ones are decoded (a transient ``str`` Python cannot wipe).
-    """
     try:
         work = secmem.as_secret(secret)
     except (UnicodeEncodeError, TypeError):
@@ -133,7 +107,6 @@ def validate_secret(secret, what: str, *, max_chars: int, field: str, min_chars:
 
 
 def password_classes(secret) -> int:
-    """How many of {lowercase, uppercase, digit, symbol} the secret contains."""
     work = secmem.as_secret(secret)
     try:
         if work.isascii():
@@ -151,8 +124,6 @@ def password_classes(secret) -> int:
     finally:
         secmem.zeroize(work)
 
-
-# ----------------------------------------------------------- numbers and paths
 
 def validate_int(value, lo: int, hi: int, what: str, field: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
